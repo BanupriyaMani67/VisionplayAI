@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+<title>Rooftop Runner</title>
+<meta name="claude:search" content="A colorful pixel-art endless runner game set on city rooftops at night. Play as an original hooded hero who jumps chimneys and AC units, ducks under drones, collects green gems and fires a grappling rope at hooks in the sky. A Chrome dino-style runner with a sunset city skyline, keyboard and touch controls, plus optional camera modes: pinch your fingers to jump and make a fist to duck, or jump and crouch in real life." />
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/press-start-2p@5/index.css" />
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0614; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: 'Press Start 2P', monospace; }
+  #wrap { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; }
+  canvas { width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+  #cam { position: absolute; right: 1.2%; bottom: 3%; width: 22%; border: 3px solid #7ef9ff; background: #0b0614; image-rendering: auto; }
+  #pv { width: 100%; height: auto; display: block; transform: scaleX(-1); }
+  #cs { color: #7ef9ff; font-size: clamp(6px, 0.8vw, 10px); padding: 4px 6px; line-height: 1.5; }
+  #help { position: absolute; left: 0; right: 0; bottom: -2.2em; text-align: center; color: #8d7bb5; font-size: clamp(7px, 1.1vw, 11px); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="320" height="180" aria-label="Rooftop Runner pixel art game"></canvas>
+  <div id="cam" hidden>
+    <canvas id="pv" width="320" height="240"></canvas>
+    <div id="cs">loading camera...</div>
+  </div>
+</div>
+<script>
+(() => {
+  const cv = document.getElementById('c');
+  const g = cv.getContext('2d');
+  g.imageSmoothingEnabled = false;
+  const W = 320, H = 180, GROUND = 142;
+
+  // ---------------------------------------------------------------- palette
+  const P = {
+    sky0: '#1a0b3b', sky1: '#5b1a6e', sky2: '#d9436a', sky3: '#ff9f5a',
+    moon: '#ffe9b0', star: '#fff6d8',
+    far: '#2c1650', farWin: '#ffcf5c', mid: '#3d1b63', midWin: '#ff8fd0',
+    roof: '#22113d', roofTop: '#7a3fbf', roofEdge: '#b46cff', brick: '#2d1650',
+    hood: '#ff7a1a', hoodD: '#c8520c', pants: '#18c3b7', pantsD: '#0f8a82', skin: '#f2c299',
+    goggle: '#7ef9ff', scarf: '#ffe14d', shoe: '#fafafa', ink: '#120a22',
+    chim: '#a0513c', chimD: '#6b2f22', ac: '#9fb4c8', acD: '#5d7389',
+    drone: '#3a3f58', droneL: '#ff3d6e', gem: '#7cff6b', gemD: '#2fbf3a', hook: '#ffe14d', rope: '#fff3b0'
+  };
+
+  // ---------------------------------------------------------------- sprites (original hero)
+  // key: . transparent, H hood, h hood dark, S skin, G goggle, P pants, p pants dark, F shoe, K ink, Y scarf
+  const SPR = {
+    run0: [
+      '....HHHH....', '...HHHHHH...', '..HHGGGGH...', '..HSGGSSHY..', '..HHSSSSHYY.', '...HHHHHH.YY',
+      '..HHHHHHHH..', '.SHHHYHHHHS.', '.S.HHHHHH.S.', '...HHHHHH...', '...PPP.PPP..', '...PPp.pPP..',
+      '..PPp...pPP.', '..PP.....PP.', '.FF.......FF', '............'],
+    run1: [
+      '....HHHH....', '...HHHHHH...', '..HHGGGGH...', '..HSGGSSHYY.', '..HHSSSSH.YY', '...HHHHHH...',
+      '..HHHHHHHH..', '..SHHYHHHS..', '..SHHHHHHS..', '...HHHHHH...', '....PPPP....', '....PpPP....',
+      '....PP.PP...', '...PP...PP..', '...FF...FF..', '............'],
+    run2: [
+      '....HHHH....', '...HHHHHH...', '..HHGGGGH...', '..HSGGSSHY..', '..HHSSSSHYY.', '...HHHHHH.YY',
+      '..HHHHHHHH..', '.SHHHYHHHHS.', '.S.HHHHHH.S.', '...HHHHHH...', '...PPP.PPP..', '..PPp...pPP.',
+      '.PPp.....PP.', '.PP.......P.', 'FF........FF', '............'],
+    jump: [
+      '....HHHH....', '...HHHHHH..Y', '..HHGGGGH.YY', '..HSGGSSHYY.', '..HHSSSSH...', 'S..HHHHHH..S',
+      'SHHHHHHHHHHS', '...HHYHHHH..', '...HHHHHH...', '...HHHHHH...', '..PPP..PPP..', '.PPp....pPP.',
+      '.PP......PP.', 'FF........FF', '............', '............'],
+    duck: [
+      '............', '............', '............', '............', '............', '............',
+      '....HHHH....', '...HHHHHH.YY', '..HHGGGGHYY.', '..HSGGSSH...', '.SHHHHHHHHS.', '..HHHHHHHH..',
+      '..PPPPPPPP..', '.PPp....pPP.', 'FF........FF', '............'],
+  };
+  const SC = { H: P.hood, h: P.hoodD, S: P.skin, G: P.goggle, P: P.pants, p: P.pantsD, F: P.shoe, K: P.ink, Y: P.scarf };
+  const cache = {};
+  function sprite(name) {
+    if (cache[name]) return cache[name];
+    const rows = SPR[name], c = document.createElement('canvas');
+    c.width = rows[0].length; c.height = rows.length;
+    const x = c.getContext('2d');
+    rows.forEach((r, y) => [...r].forEach((ch, i) => { if (SC[ch]) { x.fillStyle = SC[ch]; x.fillRect(i, y, 1, 1); } }));
+    return (cache[name] = c);
+  }
+
+  // ---------------------------------------------------------------- deterministic city layers
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  function makeLayer(w, minH, maxH, col, win, winChance, step) {
+    const c = document.createElement('canvas'); c.width = w; c.height = H;
+    const x = c.getContext('2d');
+    let px = 0;
+    while (px < w) {
+      const bw = 14 + Math.floor(rnd() * 26), bh = minH + Math.floor(rnd() * (maxH - minH));
+      x.fillStyle = col; x.fillRect(px, H - bh, bw, bh);
+      if (rnd() < 0.3) x.fillRect(px + 3, H - bh - 6, 2, 6);            // antenna
+      for (let wy = H - bh + 4; wy < H - 4; wy += step)
+        for (let wx = px + 3; wx < px + bw - 3; wx += step)
+          if (rnd() < winChance) { x.fillStyle = win; x.fillRect(wx, wy, 2, 2); x.fillStyle = col; }
+      px += bw + Math.floor(rnd() * 3);
+    }
+    return c;
+  }
+  const far = makeLayer(640, 40, 95, P.far, P.farWin, 0.25, 5);
+  const mid = makeLayer(640, 30, 70, P.mid, P.midWin, 0.18, 6);
+  const stars = Array.from({ length: 60 }, () => [Math.floor(rnd() * W), Math.floor(rnd() * 70), rnd()]);
+
+  // ---------------------------------------------------------------- game state
+  let freeMode = true, label = null; // free mode: no obstacles, just show the controls
+  let state = 'title', t = 0, speed, dist, score, gems, best = 0, hero, obs, pickups, parts, hooks, shake = 0, flash = 0;
+  try { best = +localStorage.getItem('rooftop-best') || 0; } catch (e) {}
+  function reset() {
+    speed = 1.0; dist = 0; score = 0; gems = 0;
+    hero = { x: 48, y: GROUND - 16, vy: 0, onGround: true, duck: false, air: 0, rope: null, coyote: 0 };
+    obs = []; pickups = []; parts = []; hooks = [];
+    nextObs = 70; nextGem = 40; nextHook = 120;
+  }
+  let nextObs = 0, nextGem = 0, nextHook = 0;
+
+  // ---------------------------------------------------------------- input
+  const keys = {};
+  function say(txt, col) { label = { txt, col, life: 45 }; }
+  function press() {
+    if (state !== 'play') { reset(); state = 'play'; return; }
+    if (hero.onGround || hero.coyote > 0) { hero.vy = -4.15; hero.onGround = false; hero.coyote = 0; puff(hero.x + 6, GROUND, 6, '#c9a6ff'); say('JUMP!', '#7cff6b'); }
+    else if (!hero.rope) {                           // grapple to the nearest hook ahead
+      const h = hooks.find(k => k.x > hero.x + 8 && k.x < hero.x + 110);
+      if (h) { hero.rope = { hk: h, life: 26 }; hero.vy = -3.4; flash = 4; say('GRAPPLE!', P.scarf); }
+    }
+  }
+  window.addEventListener('keydown', e => {
+    if (['Space', 'ArrowUp', 'KeyW'].includes(e.code)) { e.preventDefault(); if (!keys[e.code]) press(); }
+    if (['ArrowDown', 'KeyS'].includes(e.code)) { e.preventDefault(); if (hero && !hero.duck) say('DUCK!', '#ff3d6e'); if (hero) hero.duck = true; }
+    if (e.code === 'KeyO') { freeMode = !freeMode; if (freeMode) obs = obs || []; say(freeMode ? 'FREE MODE' : 'OBSTACLES ON', '#7ef9ff'); }
+    keys[e.code] = true;
+  });
+  window.addEventListener('keyup', e => {
+    keys[e.code] = false;
+    if (['ArrowDown', 'KeyS'].includes(e.code) && hero) hero.duck = false;
+  });
+  let ty0 = null;
+  cv.addEventListener('touchstart', e => { e.preventDefault(); ty0 = e.touches[0].clientY; }, { passive: false });
+  cv.addEventListener('touchend', e => {
+    e.preventDefault();
+    const dy = e.changedTouches[0].clientY - (ty0 ?? 0);
+    if (dy > 30 && hero && state === 'play') { hero.duck = true; setTimeout(() => hero && (hero.duck = false), 450); }
+    else press();
+  }, { passive: false });
+  cv.addEventListener('mousedown', press);
+
+  // ---------------------------------------------------------------- helpers
+  function puff(x, y, n, col) {
+    for (let i = 0; i < n; i++) parts.push({ x, y, vx: -0.4 - Math.random() * 0.8, vy: -Math.random() * 0.8, life: 14 + Math.random() * 10, col });
+  }
+  function rect(x, y, w, h, c) { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), w, h); }
+  function hit(a, b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+  function text(s, x, y, size, col, align = 'center') {
+    g.font = `${size}px 'Press Start 2P', monospace`; g.textAlign = align; g.textBaseline = 'top';
+    g.fillStyle = P.ink; g.fillText(s, x + 1, y + 1); g.fillStyle = col; g.fillText(s, x, y);
+  }
+
+  // ---------------------------------------------------------------- spawning
+  function spawn() {
+    nextObs -= speed; nextGem -= speed; nextHook -= speed;
+    if (nextObs <= 0 && freeMode) nextObs = 100;
+    if (nextObs <= 0) {
+      const r = Math.random(), lvl = Math.min(1, dist / 3000);
+      if (r < 0.38) obs.push({ kind: 'chim', x: W + 4, y: GROUND - 14, w: 10, h: 14 });
+      else if (r < 0.62) obs.push({ kind: 'ac', x: W + 4, y: GROUND - 10, w: 18, h: 10 });
+      else if (r < 0.62 + 0.24 * (0.5 + lvl)) obs.push({ kind: 'drone', x: W + 4, y: GROUND - 25 - Math.floor(Math.random() * 2) * 3, w: 16, h: 7, ph: Math.random() * 6 });
+      else obs.push({ kind: 'chim', x: W + 4, y: GROUND - 20, w: 10, h: 20 });
+      nextObs = 85 + Math.random() * 90 - lvl * 30;
+    }
+    if (nextGem <= 0) {
+      const y = Math.random() < 0.5 ? GROUND - 12 : GROUND - 40;
+      for (let i = 0; i < 3; i++) pickups.push({ x: W + 4 + i * 12, y, w: 6, h: 6, t: i });
+      nextGem = 120 + Math.random() * 120;
+    }
+    if (nextHook <= 0) { hooks.push({ x: W + 10, y: 28 + Math.random() * 18 }); nextHook = 140 + Math.random() * 80; }
+  }
+
+  // ---------------------------------------------------------------- update
+  function update() {
+    t++;
+    if (shake > 0) shake--; if (flash > 0) flash--; if (label && --label.life <= 0) label = null;
+    if (state !== 'play') return;
+    speed = Math.min(2.6, 1.0 + dist / 3000);
+    dist += speed; score = Math.floor(dist / 6) + gems * 25;
+    spawn();
+    const h = hero;
+    h.vy += keys.ArrowDown || keys.KeyS ? 0.42 : 0.24;
+    if (h.rope) {                                    // swinging: pulled up toward the hook
+      const k = h.rope.hk;
+      h.vy = Math.max(h.vy - 0.18, -3.6);
+      if (--h.rope.life <= 0 || h.y < k.y + 10) h.rope = null;
+    }
+    h.y += h.vy;
+    if (h.y >= GROUND - 16) { if (!h.onGround) puff(h.x + 6, GROUND, 4, '#c9a6ff'); h.y = GROUND - 16; h.vy = 0; h.onGround = true; h.coyote = 5; }
+    else { h.onGround = false; if (h.coyote > 0) h.coyote--; }
+    if (h.onGround && t % 6 === 0) puff(h.x + 2, GROUND, 1, '#6e4aa8');
+    for (const a of [obs, pickups, hooks]) for (const o of a) o.x -= speed;
+    for (const p of parts) { p.x += p.vx - speed * 0.3; p.y += p.vy; p.life--; }
+    parts = parts.filter(p => p.life > 0);
+    obs = obs.filter(o => o.x > -30); pickups = pickups.filter(o => o.x > -10); hooks = hooks.filter(o => o.x > -10);
+    const ducking = h.duck && h.onGround;
+    const box = ducking ? { x: h.x + 2, y: h.y + 7, w: 8, h: 8 } : { x: h.x + 3, y: h.y + 2, w: 6, h: 13 };
+    for (const o of obs) {
+      const ob = o.kind === 'drone' ? { x: o.x + 1, y: o.y + 1 + Math.sin(t / 6 + o.ph), w: o.w - 2, h: o.h - 2 } : o;
+      if (hit(box, ob)) {
+        state = 'over'; shake = 14; puff(h.x + 6, h.y + 8, 18, P.hood);
+        if (score > best) { best = score; try { localStorage.setItem('rooftop-best', best); } catch (e) {} }
+      }
+    }
+    pickups = pickups.filter(pk => { if (hit(box, pk)) { gems++; puff(pk.x + 3, pk.y + 3, 6, P.gem); return false; } return true; });
+  }
+
+  // ---------------------------------------------------------------- draw
+  function draw() {
+    g.save();
+    if (shake) g.translate((Math.random() - 0.5) * 3, (Math.random() - 0.5) * 3);
+    // sky gradient in hard pixel bands
+    const bands = [P.sky0, '#2a0f4f', '#3e1462', P.sky1, '#8a2470', '#b3336e', P.sky2, '#ee6a62', P.sky3];
+    bands.forEach((c, i) => rect(0, i * 14, W, 15, c));
+    for (const [x, y, k] of stars) if (Math.sin(t / 20 + k * 9) > -0.3) rect(x, y, 1, 1, P.star);
+    // moon
+    g.fillStyle = P.moon; g.beginPath(); g.arc(258, 34, 14, 0, Math.PI * 2); g.fill();
+    rect(252, 28, 3, 3, '#f3d58e'); rect(262, 38, 4, 3, '#f3d58e');
+    const off = st => (state === 'play' ? dist : t) * st;
+    const fx = -(off(0.15) % 640), mx = -(off(0.4) % 640);
+    g.drawImage(far, fx, 0); g.drawImage(far, fx + 640, 0);
+    g.drawImage(mid, mx, 22); g.drawImage(mid, mx + 640, 22);
+    // rooftop ground
+    rect(0, GROUND, W, H - GROUND, P.roof); rect(0, GROUND, W, 2, P.roofEdge); rect(0, GROUND + 2, W, 2, P.roofTop);
+    const gx = -((state === 'play' ? dist : t) % 16);
+    for (let x = gx; x < W; x += 16) { rect(x, GROUND + 8, 7, 3, P.brick); rect(x + 8, GROUND + 15, 7, 3, P.brick); rect(x + 3, GROUND + 22, 7, 3, P.brick); }
+    // hooks
+    for (const k of hooks) {
+      rect(k.x - 1, 0, 1, k.y - 3, '#5c3f86');
+      rect(k.x - 3, k.y - 3, 5, 2, P.hook); rect(k.x - 3, k.y - 1, 2, 3, P.hook);
+      if (state === 'play' && !hero.onGround && !hero.rope && k.x > hero.x + 8 && k.x < hero.x + 110 && t % 20 < 10) rect(k.x - 4, k.y - 5, 7, 1, '#ffffff');
+    }
+    // pickups
+    for (const pk of pickups) {
+      const bob = Math.round(Math.sin(t / 8 + pk.t) * 1.5);
+      rect(pk.x + 2, pk.y + bob, 2, 1, P.gem); rect(pk.x + 1, pk.y + 1 + bob, 4, 3, P.gem); rect(pk.x + 2, pk.y + 4 + bob, 2, 1, P.gemD); rect(pk.x + 2, pk.y + 1 + bob, 1, 1, '#ffffff');
+    }
+    // obstacles
+    for (const o of obs) {
+      if (o.kind === 'chim') { rect(o.x, o.y, o.w, o.h, P.chim); rect(o.x - 1, o.y, o.w + 2, 3, P.chimD); for (let y = o.y + 5; y < o.y + o.h; y += 4) rect(o.x + 2, y, 3, 1, P.chimD); if (t % 30 < 15) rect(o.x + 3, o.y - 4, 3, 3, '#5a4c70'); }
+      else if (o.kind === 'ac') { rect(o.x, o.y, o.w, o.h, P.ac); rect(o.x, o.y, o.w, 1, '#d8e6f2'); for (let x = o.x + 2; x < o.x + o.w - 6; x += 2) rect(x, o.y + 3, 1, 5, P.acD); rect(o.x + o.w - 6, o.y + 3, 4, 4, P.acD); }
+      else { const y = o.y + Math.sin(t / 6 + o.ph); rect(o.x + 3, y + 2, 10, 4, P.drone); rect(o.x, y, 6, 1, '#9aa2c8'); rect(o.x + 10, y, 6, 1, '#9aa2c8'); rect(o.x + 7, y + 3, 2, 2, t % 16 < 8 ? P.droneL : '#7a1530'); }
+    }
+    // rope
+    if (hero && hero.rope) { g.strokeStyle = P.rope; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.round(hero.x + 9) + 0.5, Math.round(hero.y + 6) + 0.5); g.lineTo(hero.rope.hk.x + 0.5, hero.rope.hk.y + 0.5); g.stroke(); }
+    // particles
+    for (const p of parts) rect(p.x, p.y, 1, 1, p.col);
+    // hero
+    if (hero && state !== 'title') {
+      let s = 'run' + (Math.floor(t / 5) % 3);
+      if (!hero.onGround) s = 'jump'; else if (hero.duck) s = 'duck';
+      if (state === 'over') s = 'jump';
+      g.drawImage(sprite(s), Math.round(hero.x), Math.round(hero.y));
+      if (!hero.onGround || state === 'play') { const sx = Math.round(hero.x) - 3 - (t % 10 < 5 ? 1 : 0); rect(sx, Math.round(hero.y) + 4, 3, 1, P.scarf); }
+    } else {
+      g.drawImage(sprite('run' + (Math.floor(t / 6) % 3)), 48, GROUND - 16);
+    }
+    if (flash) { g.fillStyle = 'rgba(255,240,180,0.18)'; g.fillRect(0, 0, W, H); }
+    g.restore();
+    // HUD
+    if (state === 'play' || state === 'over') {
+      text(String(score).padStart(5, '0'), W - 8, 8, 8, '#ffffff', 'right');
+      text('HI ' + String(best).padStart(5, '0'), W - 8, 20, 6, '#c9a6ff', 'right');
+      rect(8, 8, 6, 6, P.gem); text('x' + gems, 18, 8, 7, '#ffffff', 'left');
+    }
+    if (state === 'play' && label) {
+      const pop = label.life > 38 ? 2 : 0;
+      text(label.txt, W / 2, 34 - pop, 16 + pop, label.col);
+    }
+    if (state === 'play' && freeMode) text('FREE MODE  ·  O = OBSTACLES', W / 2, H - 10, 5, '#c9a6ff');
+    if (state === 'title') {
+      text('ROOFTOP', W / 2, 44, 16, P.scarf); text('RUNNER', W / 2, 64, 16, P.hood);
+      if (t % 60 < 40) text('SPACE / TAP TO RUN', W / 2, 98, 7, '#ffffff');
+      text('JUMP  \u2191   DUCK  \u2193   AIR-TAP = GRAPPLE', W / 2, 114, 5, '#c9a6ff');
+      text('H = FINGER MODE   C = BODY MODE', W / 2, 128, 5, '#7ef9ff');
+      text('O = TURN OBSTACLES ON / OFF', W / 2, 140, 5, '#c9a6ff');
+    }
+    if (state === 'over') {
+      text('GAME OVER', W / 2, 52, 14, P.droneL);
+      text('SCORE ' + score, W / 2, 76, 8, '#ffffff');
+      if (t % 60 < 40) text('SPACE / TAP TO RETRY', W / 2, 96, 7, P.scarf);
+    }
+  }
+
+  window.RR = {
+    press,
+    duck(on) { if (hero) { if (on && !hero.duck && state === 'play') say('DUCK!', '#ff3d6e'); hero.duck = on; } },
+    get state() { return state; },
+  };
+  function loop() { update(); draw(); requestAnimationFrame(loop); }
+  reset(); state = 'title';
+  (document.fonts ? document.fonts.ready : Promise.resolve()).then(() => requestAnimationFrame(loop));
+})();
+</script>
+
+<script type="module">
+// Camera modes. C = body (MediaPipe Pose: jump/crouch). H = fingers (MediaPipe Hands: pinch = jump, fist = duck).
+const VISION = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+const MODELS = {
+  body: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+  hand: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+};
+const box = document.getElementById('cam'), pv = document.getElementById('pv'), cs = document.getElementById('cs');
+const px = pv.getContext('2d');
+let mode = null, lib = null, files = null, video = null, det = {}, base = null, calib = [];
+let armed = true, ducking = false, lastJump = 0, pinched = false, lastVT = -1;
+const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+async function ensure(kind) {
+  if (!lib) {
+    lib = await import(VISION + '/vision_bundle.mjs');
+    files = await lib.FilesetResolver.forVisionTasks(VISION + '/wasm');
+  }
+  if (!det[kind]) {
+    const make = delegate => {
+      const opts = { baseOptions: { modelAssetPath: MODELS[kind], delegate }, runningMode: 'VIDEO' };
+      return kind === 'body'
+        ? lib.PoseLandmarker.createFromOptions(files, { ...opts, numPoses: 1 })
+        : lib.HandLandmarker.createFromOptions(files, { ...opts, numHands: 1, minHandDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+    };
+    try { det[kind] = await make('GPU'); } catch (e) { console.warn('GPU failed, using CPU', e); det[kind] = await make('CPU'); }
+  }
+  if (!video) {
+    video = document.createElement('video');
+    video.playsInline = true; video.muted = true;
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+    await video.play();
+    requestAnimationFrame(tick);
+  }
+}
+
+async function start(kind) {
+  box.hidden = false;
+  cs.textContent = 'Loading ' + (kind === 'hand' ? 'finger' : 'body') + ' mode...';
+  try {
+    await ensure(kind);
+    mode = kind; base = null; calib = []; armed = true; pinched = false; pinchFrames = fistFrames = openFrames = 0;
+    if (ducking) { ducking = false; window.RR.duck(false); }
+    cs.textContent = kind === 'hand' ? 'Pinch = jump · Fist = duck' : 'Stand still: calibrating...';
+  } catch (e) {
+    cs.textContent = 'Camera mode needs camera access. Run it from localhost (see README).';
+    console.error(e);
+  }
+}
+
+function tick() {
+  if (video.readyState >= 2 && mode && video.currentTime !== lastVT) {
+    lastVT = video.currentTime;
+    const now = performance.now();
+    px.drawImage(video, 0, 0, pv.width, pv.height);
+    if (mode === 'body') {
+      const r = det.body.detectForVideo(video, now), L = r.landmarks && r.landmarks[0];
+      L ? body(L, now) : (cs.textContent = 'No body found: step back so your shoulders are visible');
+    } else {
+      const r = det.hand.detectForVideo(video, now), L = r.landmarks && r.landmarks[0];
+      L ? hand(L, now) : (cs.textContent = 'Show one hand to the camera');
+    }
+  }
+  requestAnimationFrame(tick);
+}
+
+function dots(L, idx, col) {
+  px.fillStyle = col;
+  for (const i of idx) { px.beginPath(); px.arc(L[i].x * pv.width, L[i].y * pv.height, 4, 0, 7); px.fill(); }
+}
+function bar(col) { px.fillStyle = col; px.fillRect(0, pv.height - 6, pv.width, 6); }
+
+function body(L, now) {
+  const ls = L[11], rs = L[12];
+  const y = (ls.y + rs.y) / 2, w = Math.abs(ls.x - rs.x) || 0.1;
+  dots(L, [0, 11, 12, 23, 24], '#ffe14d');
+  if (!base) {                       // 1.5 s of standing still sets your baseline
+    calib.push([y, w]);
+    if (calib.length > 45) {
+      const ys = calib.map(c => c[0]).sort((a, b) => a - b), ws = calib.map(c => c[1]).sort((a, b) => a - b);
+      base = { y: ys[ys.length >> 1], w: ws[ws.length >> 1] };
+      cs.textContent = 'Ready! Jump = jump, crouch = duck. R = recalibrate';
+    }
+    return;
+  }
+  const up = (base.y - y) / base.w, down = (y - base.y) / base.w;
+  bar(up > 0.3 ? '#7cff6b' : down > 0.4 ? '#ff3d6e' : '#7ef9ff');
+  if (up > 0.3 && armed && now - lastJump > 350) { armed = false; lastJump = now; window.RR.press(); }
+  if (up < 0.12) armed = true;
+  if (!ducking && down > 0.4) { ducking = true; window.RR.duck(true); }
+  if (ducking && down < 0.2) { ducking = false; window.RR.duck(false); }
+}
+
+// ---- finger mode -------------------------------------------------------
+// Distances are aspect-corrected (the camera is 4:3) and divided by palm size,
+// so the same gesture reads the same near or far from the camera.
+const AR = 640 / 480;
+const dd = (a, b) => Math.hypot((a.x - b.x) * AR, a.y - b.y);
+let pinchFrames = 0, fistFrames = 0, openFrames = 0;
+
+function hand(L, now) {
+  const palm = dd(L[0], L[9]) || 0.1;                              // wrist -> middle knuckle
+  const pinch = dd(L[4], L[8]) / palm;                             // thumb tip -> index tip
+  const ext = [[12, 10], [16, 14], [20, 18]].map(([tip, pip]) => dd(L[tip], L[0]) > dd(L[pip], L[0]) * 1.1);
+  const curled = [[8, 6], [12, 10], [16, 14], [20, 18]].filter(([tip, pip]) => dd(L[tip], L[0]) < dd(L[pip], L[0]) * 1.05).length;
+  const openOthers = ext.filter(Boolean).length >= 2;             // middle/ring/pinky still open
+  const fistNow = curled >= 3;
+  const pinchNow = !fistNow && openOthers && pinch < 0.4;          // a real "OK" pinch, not a fist forming
+
+  // Smoothing: a gesture must hold for a few frames before it counts.
+  pinchFrames = pinchNow ? pinchFrames + 1 : 0;
+  fistFrames = fistNow ? fistFrames + 1 : 0;
+  openFrames = !fistNow ? openFrames + 1 : 0;
+
+  dots(L, [4, 8, 12, 16, 20], '#ffe14d');
+  px.strokeStyle = pinchNow ? '#7cff6b' : '#ffffff'; px.lineWidth = 3;
+  px.beginPath(); px.moveTo(L[4].x * pv.width, L[4].y * pv.height); px.lineTo(L[8].x * pv.width, L[8].y * pv.height); px.stroke();
+  bar(ducking ? '#ff3d6e' : pinchNow ? '#7cff6b' : '#7ef9ff');
+  cs.textContent = (ducking ? 'FIST: duck' : pinchNow ? 'PINCH: jump' : 'Pinch = jump · Fist = duck') + '  [p ' + pinch.toFixed(2) + ' c ' + curled + ']';
+
+  if (pinchFrames === 2 && !pinched && now - lastJump > 200) { pinched = true; lastJump = now; window.RR.press(); }
+  if (!pinchNow && pinch > 0.55) pinched = false;                  // open fingers to re-arm (pinch again in the air = grapple)
+  if (fistFrames === 3 && !ducking) { ducking = true; window.RR.duck(true); }
+  if (openFrames === 3 && ducking) { ducking = false; window.RR.duck(false); }
+}
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'KeyC') start('body');
+  if (e.code === 'KeyH') start('hand');
+  if (e.code === 'KeyR' && mode === 'body') { base = null; calib = []; cs.textContent = 'Stand still: calibrating...'; }
+});
+</script>
+</body>
+</html>
